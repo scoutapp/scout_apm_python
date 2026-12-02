@@ -157,6 +157,11 @@ def test_send_api_error(error_service_thread, caplog):
             )
             ErrorServiceThread.send(error={"foo": "BØØM!"})
             ErrorServiceThread.wait_until_drained()
+            # wait_until_drained() returns once the queue is empty, before _send() logs.
+            for _ in range(40):
+                if caplog.record_tuples:
+                    break
+                sleep(0.05)
     finally:
         scout_config.reset_all()
     assert caplog.record_tuples[-1][0] == "scout_apm.core.error_service"

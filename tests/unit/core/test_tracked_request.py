@@ -163,13 +163,23 @@ def test_start_span_at_max_ignores_span(caplog, tracked_request):
 
     assert child2.ignore
     assert child2.ignore_children
-    assert caplog.record_tuples == [
+    expected = [
         (
             "scout_apm.core.tracked_request",
             logging.DEBUG,
             "Hit the maximum number of spans, this trace will be incomplete.",
         )
     ]
+    if not objtrace.is_extension:
+        expected.insert(
+            0,
+            (
+                "scout_apm.core.tracked_request",
+                logging.DEBUG,
+                "Not adding allocation tags: extension not loaded",
+            ),
+        )
+    assert caplog.record_tuples == expected
 
 
 def test_span_captures_backtrace(tracked_request):

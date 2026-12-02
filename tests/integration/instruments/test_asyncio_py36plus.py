@@ -11,6 +11,7 @@ tracked_instance in the test itself.
 import asyncio
 import contextvars
 import functools
+import sys
 
 import pytest
 
@@ -315,7 +316,14 @@ async def test_run_in_executor_with_context_copied_escalates_ignored(tracked_req
     assert tracked_request.is_ignored()
 
 
+skip_if_thread_inherits_context = pytest.mark.skipif(
+    bool(getattr(sys.flags, "thread_inherit_context", 0)),
+    reason="Threads inherit contextvars by default (e.g. free-threaded Python)",
+)
+
+
 @pytest.mark.asyncio
+@skip_if_thread_inherits_context
 async def test_run_in_executor_without_context_copied(
     tracked_requests, tracked_request
 ):
@@ -333,6 +341,7 @@ async def test_run_in_executor_without_context_copied(
 
 
 @pytest.mark.asyncio
+@skip_if_thread_inherits_context
 async def test_run_in_executor_without_context_copied_and_active_span(
     tracked_requests, tracked_request
 ):
@@ -359,6 +368,7 @@ async def test_run_in_executor_without_context_copied_and_active_span(
 
 
 @pytest.mark.asyncio
+@skip_if_thread_inherits_context
 async def test_run_in_executor_without_context_copied_escalates_ignored(
     tracked_request,
 ):
