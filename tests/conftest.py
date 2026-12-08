@@ -4,7 +4,6 @@ import logging
 import os
 from functools import partial
 
-import celery
 import psutil
 import pytest
 import wrapt
@@ -18,11 +17,6 @@ from scout_apm.core.context import scout_context_var
 from scout_apm.core.error_service import ErrorServiceThread
 from scout_apm.core.tracked_request import TrackedRequest
 from tests.compat import TemporaryDirectory
-
-# Activate the celery pytest plugin
-# https://docs.celeryproject.org/en/latest/userguide/testing.html#pytest-plugin
-if celery.VERSION >= (5, 0):
-    pytest_plugins = ["celery.contrib.pytest"]
 
 # Env variables have precedence over Python configs in ScoutConfig.
 # Unset all Scout env variables to prevent interference with tests.
