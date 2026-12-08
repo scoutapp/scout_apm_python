@@ -1,7 +1,7 @@
 # Changelog
 
 ## Pending
-- Add httpx instrumentation: outgoing requests made with `httpx.Client` and `httpx.AsyncClient` are now traced as `HTTP/{METHOD}` spans tagged with the scheme, host and port of the request URL
+- Add httpx instrumentation: outgoing requests made with `httpx.Client` and `httpx.AsyncClient` are now traced as `HTTP/{METHOD}` spans tagged with the scheme, host and port of the request URL (#873)
 
 ## [4.1.0] 2026-10-27
 - Fix crash on Python 3.15 when reporting app metadata with an installed distribution that has a malformed or missing metadata file (#865)
