@@ -6,6 +6,8 @@ from types import SimpleNamespace
 
 import celery
 import pytest
+from celery.contrib.testing.app import TestApp, setup_default_app
+from celery.contrib.testing.worker import start_worker
 from celery.signals import setup_logging
 from django.core.exceptions import ImproperlyConfigured
 
@@ -15,11 +17,6 @@ from scout_apm.compat import kwargs_only
 from scout_apm.core.config import scout_config
 from tests.compat import mock
 
-# http://docs.celeryproject.org/en/latest/userguide/testing.html#py-test
-skip_unless_celery_4_plus = pytest.mark.skipif(
-    celery.VERSION < (4, 0), reason="pytest fixtures added in Celery 4.0"
-)
-
 
 @setup_logging.connect
 def do_nothing(**kwargs):
@@ -27,6 +24,47 @@ def do_nothing(**kwargs):
     # logging - and stop it from interfering with global state
     # http://docs.celeryproject.org/en/v4.3.0/userguide/signals.html#setup-logging
     pass
+
+
+# Defined at module level so every app registers the same function objects.
+# Celery 5.7+ warns when one task name is registered to different callables.
+def hello():
+    return "Hello World!"
+
+
+def crash(foo, spam=None):
+    raise ValueError("Boom!")
+
+
+def register_tasks(app):
+    # shared=False keeps the tasks on this app only, instead of adding them
+    # to every Celery app finalized later in the test session.
+    app.task(hello, shared=False)
+    app.task(crash, shared=False)
+
+
+# The worker polls the in-memory broker every 1s by default, and
+# AsyncResult.get() polls the result backend every 0.5s. Those waits would
+# dominate the worker tests' run time.
+POLL_INTERVAL = 0.01
+
+
+@pytest.fixture(scope="module")
+def worker_app():
+    """
+    A Celery app served by an embedded worker, shared by the worker tests.
+
+    The tasks are registered before the worker starts, because the worker
+    only consumes tasks it knows about at startup. The worker is shared
+    because stopping one takes a few seconds.
+    """
+    app = TestApp(
+        set_as_current=False,
+        config={"broker_transport_options": {"polling_interval": POLL_INTERVAL}},
+    )
+    register_tasks(app)
+    with setup_default_app(app), start_worker(app, perform_ping_check=False):
+        yield app
 
 
 @contextmanager
@@ -48,13 +86,7 @@ def app_with_scout(celery_config=None, app=None, config=None):
     # Disable running the agent.
     config["core_agent_launch"] = False
 
-    @app.task
-    def hello():
-        return "Hello World!"
-
-    @app.task
-    def crash(foo, spam=None):
-        raise ValueError("Boom!")
+    register_tasks(app)
 
     # Setup according to https://docs.scoutapm.com/#celery
     Config.set(**config)
@@ -235,10 +267,13 @@ def test_celery_task_failure_callback_tracback_fallback(
     )
 
 
-@skip_unless_celery_4_plus
-def test_hello_worker(celery_app, celery_worker, tracked_requests):
-    with app_with_scout(app=celery_app) as app:
-        result = app.tasks["tests.integration.test_celery.hello"].delay().get()
+def test_hello_worker(worker_app, tracked_requests):
+    with app_with_scout(app=worker_app) as app:
+        result = (
+            app.tasks["tests.integration.test_celery.hello"]
+            .delay()
+            .get(interval=POLL_INTERVAL)
+        )
 
     assert result == "Hello World!"
     assert len(tracked_requests) == 1
@@ -260,13 +295,12 @@ def test_hello_worker(celery_app, celery_worker, tracked_requests):
     assert tracked_request.operation == "Job/tests.integration.test_celery.hello"
 
 
-@skip_unless_celery_4_plus
-def test_hello_worker_header_preset(celery_app, celery_worker, tracked_requests):
-    with app_with_scout(app=celery_app) as app:
+def test_hello_worker_header_preset(worker_app, tracked_requests):
+    with app_with_scout(app=worker_app) as app:
         result = (
             app.tasks["tests.integration.test_celery.hello"]
             .apply_async(headers={"scout_task_start": "an evil string"})
-            .get()
+            .get(interval=POLL_INTERVAL)
         )
 
     assert result == "Hello World!"
@@ -280,11 +314,10 @@ def test_hello_worker_header_preset(celery_app, celery_worker, tracked_requests)
     assert tracked_request.operation == "Job/tests.integration.test_celery.hello"
 
 
-@skip_unless_celery_4_plus
-def test_hello_worker_chain(celery_app, celery_worker, tracked_requests):
-    with app_with_scout(app=celery_app) as app:
+def test_hello_worker_chain(worker_app, tracked_requests):
+    with app_with_scout(app=worker_app) as app:
         hello = app.tasks["tests.integration.test_celery.hello"]
-        result = (hello.si() | hello.si()).apply_async().get()
+        result = (hello.si() | hello.si()).apply_async().get(interval=POLL_INTERVAL)
 
     assert result == "Hello World!"
     assert len(tracked_requests) == 2
