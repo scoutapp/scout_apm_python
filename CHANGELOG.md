@@ -1,6 +1,6 @@
 # Changelog
 
-## Pending
+## [4.2.0] 2026-12-09
 - Add httpx instrumentation: outgoing requests made with `httpx.Client` and `httpx.AsyncClient` are now traced as `HTTP/{METHOD}` spans tagged with the scheme, host and port of the request URL (#873)
 
 ## [4.1.0] 2026-10-27
