@@ -1,5 +1,7 @@
 # coding=utf-8
 
+import asyncio
+
 import pytest
 
 from scout_apm.api import BackgroundTransaction, WebTransaction, instrument
@@ -175,6 +177,82 @@ async def test_instrument_context_manager_async_await_later(tracked_request):
     assert len(tracked_request.active_spans) == 0
     assert len(tracked_request.complete_spans) == 1
     assert tracked_request.complete_spans[0].operation == "Custom/Test Decorator"
+
+
+async def run_overlapping(make_call):
+    """
+    Run two calls of make_call(started, release) as concurrent tasks so that
+    their spans overlap: the first call starts first and also finishes first,
+    while the second call is still running.
+    """
+    first_started, first_release = asyncio.Event(), asyncio.Event()
+    second_started, second_release = asyncio.Event(), asyncio.Event()
+
+    first_task = asyncio.create_task(make_call(first_started, first_release))
+    await first_started.wait()
+    second_task = asyncio.create_task(make_call(second_started, second_release))
+    await second_started.wait()
+
+    first_release.set()
+    await first_task
+    await asyncio.sleep(0.01)
+    second_release.set()
+    await second_task
+
+
+def assert_stopped_in_start_order(spans, parent):
+    # The first call finishes first, so the first span recorded must be the one
+    # that started first, and it must end before the second one ends.
+    first, second = spans
+    assert first.start_time < second.start_time
+    assert first.end_time < second.end_time
+    assert first.parent == parent.span_id
+    assert second.parent == parent.span_id
+
+
+@pytest.mark.asyncio
+async def test_instrument_context_manager_concurrent_tasks(tracked_request):
+    controller = tracked_request.start_span(operation="Controller/concurrent")
+
+    async def call(started, release):
+        with instrument("Call"):
+            started.set()
+            await release.wait()
+
+    await run_overlapping(call)
+
+    assert tracked_request.active_spans == [controller]
+    assert_stopped_in_start_order(tracked_request.complete_spans, controller)
+
+
+@pytest.mark.asyncio
+async def test_instrument_decorator_async_concurrent_calls(tracked_request):
+    controller = tracked_request.start_span(operation="Controller/concurrent")
+
+    @instrument.async_("Call")
+    async def call(started, release):
+        started.set()
+        await release.wait()
+
+    await run_overlapping(call)
+
+    assert tracked_request.active_spans == [controller]
+    assert_stopped_in_start_order(tracked_request.complete_spans, controller)
+
+
+def test_instrument_decorator_recursive(tracked_request):
+    @instrument("Recurse")
+    def recurse(depth):
+        if depth > 1:
+            recurse(depth - 1)
+
+    recurse(3)
+
+    assert tracked_request.active_spans == []
+    inner, middle, outer = tracked_request.complete_spans
+    assert outer.parent is None
+    assert middle.parent == outer.span_id
+    assert inner.parent == middle.span_id
 
 
 @pytest.mark.asyncio

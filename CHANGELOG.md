@@ -1,5 +1,9 @@
 # Changelog
 
+## Pending
+- Fix span durations and nesting when async work runs concurrently in one request, for example two `httpx.AsyncClient` calls under `asyncio.gather`. Each span used to be stopped in the order spans started rather than the order they finished, which swapped their durations, and a span started while a sibling was still open was nested under it (#877)
+- Apply the same fix to `instrument`, used as a context manager or as an async decorator, and to SQLAlchemy queries run concurrently on an async engine. Overlapping calls of a function decorated with `instrument`, such as from concurrent asyncio tasks, now each stop their own span (#878)
+
 ## [4.2.0] 2026-12-09
 - Add httpx instrumentation: outgoing requests made with `httpx.Client` and `httpx.AsyncClient` are now traced as `HTTP/{METHOD}` spans tagged with the scheme, host and port of the request URL (#873)
 

@@ -1,5 +1,6 @@
 # coding=utf-8
 
+import copy
 import sys
 
 import scout_apm.core
@@ -70,8 +71,15 @@ class instrument(AsyncDecoratorMixin, ContextDecorator):
 
     def __exit__(self, *exc):
         tracked_request = TrackedRequest.instance()
-        tracked_request.stop_span()
+        tracked_request.stop_span(self.span)
         return False
+
+    def _recreate_cm(self):
+        # As a decorator, this one instance is reused for every call of the
+        # function, and calls can overlap (recursion, threads, concurrent
+        # asyncio tasks). Give each call its own copy, so that self.span is
+        # the span that call started.
+        return copy.copy(self)
 
     def tag(self, key, value):
         if self.span is not None:
