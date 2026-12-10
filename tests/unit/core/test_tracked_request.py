@@ -1,5 +1,6 @@
 # coding=utf-8
 
+import asyncio
 import datetime as dt
 import logging
 
@@ -107,6 +108,83 @@ def test_start_span_wires_parents(tracked_request):
     span2 = tracked_request.start_span(operation="myoperation2")
     assert span1.parent is None
     assert span2.parent == span1.span_id
+
+
+def test_sequential_spans_keep_own_durations_and_nesting(tracked_request):
+    with tracked_request.span(operation="outer") as outer:
+        with tracked_request.span(operation="middle") as middle:
+            with tracked_request.span(operation="inner") as inner:
+                pass
+
+    assert outer.parent is None
+    assert middle.parent == outer.span_id
+    assert inner.parent == middle.span_id
+
+    assert outer.start_time <= middle.start_time <= inner.start_time
+    assert inner.end_time <= middle.end_time <= outer.end_time
+
+    assert [span.operation for span in tracked_request.complete_spans] == [
+        "inner",
+        "middle",
+        "outer",
+    ]
+    assert tracked_request.active_spans == []
+
+
+@pytest.mark.asyncio
+async def test_concurrent_spans_keep_own_durations_and_are_siblings(tracked_request):
+    tracked_request.is_real_request = True
+    controller = tracked_request.start_span(operation="Controller/concurrent")
+
+    first_started = asyncio.Event()
+    second_started = asyncio.Event()
+    release_first = asyncio.Event()
+    release_second = asyncio.Event()
+
+    async def work(operation, started, release):
+        with tracked_request.span(operation=operation) as span:
+            started.set()
+            await release.wait()
+        return span
+
+    first_task = asyncio.create_task(work("HTTP/first", first_started, release_first))
+    await first_started.wait()
+    await asyncio.sleep(0.01)
+    second_task = asyncio.create_task(
+        work("HTTP/second", second_started, release_second)
+    )
+    await second_started.wait()
+
+    # Close the first span while the second one is still open.
+    release_first.set()
+    first_span = await first_task
+    await asyncio.sleep(0.05)
+    release_second.set()
+    second_span = await second_task
+
+    # Each span keeps its own window.
+    assert first_span.start_time < second_span.start_time
+    assert first_span.end_time < second_span.end_time
+    assert first_span.duration() < second_span.duration()
+
+    # Concurrent spans are siblings under the controller, not nested.
+    assert first_span.parent == controller.span_id
+    assert second_span.parent == controller.span_id
+
+    # Each span is recorded once, in the order it actually finished.
+    assert [span.operation for span in tracked_request.complete_spans] == [
+        "HTTP/first",
+        "HTTP/second",
+    ]
+    assert tracked_request.active_spans == [controller]
+
+    tracked_request.stop_span()
+    assert [span.operation for span in tracked_request.complete_spans] == [
+        "HTTP/first",
+        "HTTP/second",
+        "Controller/concurrent",
+    ]
+    assert tracked_request.active_spans == []
 
 
 @skip_if_objtrace_not_extension
