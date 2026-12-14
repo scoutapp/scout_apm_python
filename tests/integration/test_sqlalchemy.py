@@ -1,6 +1,5 @@
 # coding=utf-8
 
-import asyncio
 from contextlib import contextmanager
 
 import pytest
@@ -11,7 +10,7 @@ from scout_apm.sqlalchemy import (
     before_cursor_execute,
     instrument_sqlalchemy,
 )
-from tests.tools import n_plus_one_thresholds
+from tests.tools import n_plus_one_thresholds, run_overlapping
 
 
 @contextmanager
@@ -91,8 +90,6 @@ async def test_concurrent_queries_stop_their_own_spans(tracked_request):
     the event hooks from two overlapping tasks the same way.
     """
     controller = tracked_request.start_span(operation="Controller/concurrent")
-    first_started, first_release = asyncio.Event(), asyncio.Event()
-    second_started, second_release = asyncio.Event(), asyncio.Event()
 
     async def query(statement, started, release):
         before_cursor_execute(None, None, statement, {}, None, False)
@@ -100,20 +97,10 @@ async def test_concurrent_queries_stop_their_own_spans(tracked_request):
         await release.wait()
         after_cursor_execute(None, None, statement, {}, None, False)
 
-    first_task = asyncio.create_task(
-        query("SELECT 'first'", first_started, first_release)
+    statements = iter(["SELECT 'first'", "SELECT 'second'"])
+    await run_overlapping(
+        lambda started, release: query(next(statements), started, release)
     )
-    await first_started.wait()
-    second_task = asyncio.create_task(
-        query("SELECT 'second'", second_started, second_release)
-    )
-    await second_started.wait()
-
-    first_release.set()
-    await first_task
-    await asyncio.sleep(0.01)
-    second_release.set()
-    await second_task
 
     assert tracked_request.active_spans == [controller]
     first, second = tracked_request.complete_spans

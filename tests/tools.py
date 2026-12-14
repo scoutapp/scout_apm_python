@@ -1,5 +1,6 @@
 # coding=utf-8
 
+import asyncio
 import sys
 from contextlib import contextmanager
 
@@ -100,3 +101,25 @@ def asgi_http_scope(headers=None, **kwargs):
     }
     scope.update(kwargs)
     return scope
+
+
+async def run_overlapping(make_call):
+    """
+    Run two calls of make_call(started, release) as concurrent tasks so that
+    their spans overlap: the first call starts first and also finishes first,
+    while the second call is still running.
+    """
+    first_started, first_release = asyncio.Event(), asyncio.Event()
+    second_started, second_release = asyncio.Event(), asyncio.Event()
+
+    first_task = asyncio.create_task(make_call(first_started, first_release))
+    await first_started.wait()
+    await asyncio.sleep(0.01)
+    second_task = asyncio.create_task(make_call(second_started, second_release))
+    await second_started.wait()
+
+    first_release.set()
+    await first_task
+    await asyncio.sleep(0.01)
+    second_release.set()
+    await second_task
