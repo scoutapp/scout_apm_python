@@ -1,5 +1,6 @@
 # coding=utf-8
 
+import contextvars
 import datetime as dt
 import logging
 from contextlib import contextmanager
@@ -15,6 +16,11 @@ from scout_apm.core.samplers.memory import get_rss_in_mb
 from scout_apm.core.samplers.thread import SamplersThread
 
 logger = logging.getLogger(__name__)
+
+# The span that is currently open in this execution context. asyncio copies the
+# context into each Task, so concurrent tasks each see the span they opened
+# instead of the most recently started span in the request.
+_current_span_var = contextvars.ContextVar("scout_current_span", default=None)
 
 
 class TrackedRequest(object):
@@ -118,21 +124,31 @@ class TrackedRequest(object):
             ignore=ignore,
             ignore_children=ignore_children,
             parent=parent_id,
+            parent_span=parent,
             should_capture_backtrace=should_capture_backtrace,
         )
         self.active_spans.append(new_span)
+        _current_span_var.set(new_span)
         return new_span
 
-    def stop_span(self):
+    def stop_span(self, span=None):
         try:
-            stopping_span = self.active_spans.pop()
-        except IndexError as exc:
+            if span is None:
+                stopping_span = self.active_spans.pop()
+            else:
+                # Close the span that is actually ending. When async work
+                # interleaves, it is not necessarily the top of the stack.
+                stopping_span = span
+                self.active_spans.remove(stopping_span)
+        except (IndexError, ValueError) as exc:
             logger.debug("Exception when stopping span", exc_info=exc)
         else:
             stopping_span.stop()
             if not stopping_span.ignore:
                 stopping_span.annotate()
                 self.complete_spans.append(stopping_span)
+            if _current_span_var.get() is stopping_span:
+                _current_span_var.set(stopping_span._parent_span)
 
         if len(self.active_spans) == 0:
             self.finish()
@@ -143,11 +159,12 @@ class TrackedRequest(object):
         try:
             yield span
         finally:
-            self.stop_span()
+            self.stop_span(span)
 
     def current_span(self):
-        if self.active_spans:
-            return self.active_spans[-1]
+        span = _current_span_var.get()
+        if span is not None and span in self.active_spans:
+            return span
         else:
             return None
 
@@ -156,6 +173,11 @@ class TrackedRequest(object):
         from scout_apm.core.context import context
 
         logger.debug("Stopping request: %s", self.request_id)
+
+        current_span = _current_span_var.get()
+        if current_span is not None and current_span.request_id == self.request_id:
+            _current_span_var.set(None)
+
         if self.end_time is None:
             self.end_time = dt.datetime.now(dt.timezone.utc)
 
@@ -215,6 +237,7 @@ class Span(object):
         "ignore",
         "ignore_children",
         "parent",
+        "_parent_span",
         "tags",
         "start_objtrace_counts",
         "end_objtrace_counts",
@@ -228,6 +251,7 @@ class Span(object):
         ignore=False,
         ignore_children=False,
         parent=None,
+        parent_span=None,
         should_capture_backtrace=True,
     ):
         self.span_id = "span-" + str(uuid4())
@@ -238,6 +262,7 @@ class Span(object):
         self.ignore = ignore
         self.ignore_children = ignore_children
         self.parent = parent
+        self._parent_span = parent_span
         self.tags = {}
         self.start_objtrace_counts = objtrace.get_counts()
         self.end_objtrace_counts = (0, 0, 0, 0)

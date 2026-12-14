@@ -63,7 +63,7 @@ class ScoutMiddleware:
                 # Finish HTTP span when body finishes sending, not later (e.g.
                 # after background tasks)
                 grab_extra_data()
-                tracked_request.stop_span()
+                tracked_request.stop_span(controller_span)
             return await send(data)
 
         try:
@@ -74,7 +74,7 @@ class ScoutMiddleware:
         finally:
             if tracked_request.end_time is None:
                 grab_extra_data()
-                tracked_request.stop_span()
+                tracked_request.stop_span(controller_span)
 
 
 background_instrumentation_installed = False
