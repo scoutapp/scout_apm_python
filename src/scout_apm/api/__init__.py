@@ -55,14 +55,17 @@ def ignore_transaction():
 
 
 class instrument(AsyncDecoratorMixin, ContextDecorator):
+    # Class-level defaults, so subclasses that skip super().__init__() still
+    # work in __enter__ and tag().
+    span = None
+    _decorator = None
+
     def __init__(self, operation, kind="Custom", tags=None):
         self.operation = text(kind) + "/" + text(operation)
         if tags is None:
             self.tags = {}
         else:
             self.tags = tags
-        self.span = None
-        self._decorator = None
 
     def __enter__(self):
         tracked_request = TrackedRequest.instance()
