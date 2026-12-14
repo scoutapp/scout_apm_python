@@ -1,10 +1,12 @@
 # coding=utf-8
 
 import asyncio
+import threading
 
 import pytest
 
 from scout_apm.api import BackgroundTransaction, WebTransaction, instrument
+from scout_apm.core.tracked_request import TrackedRequest
 from tests.tools import (
     skip_if_context_decorator_wraps_coroutines,
     skip_unless_context_decorator_wraps_coroutines,
@@ -253,6 +255,66 @@ def test_instrument_decorator_recursive(tracked_request):
     assert outer.parent is None
     assert middle.parent == outer.span_id
     assert inner.parent == middle.span_id
+
+
+def test_instrument_shared_context_manager_recursive(tracked_request):
+    inst = instrument("Recurse")
+
+    def recurse(depth):
+        with inst:
+            if depth > 1:
+                recurse(depth - 1)
+
+    recurse(2)
+
+    assert tracked_request.active_spans == []
+    inner, outer = tracked_request.complete_spans
+    assert inner.parent == outer.span_id
+
+
+def test_instrument_shared_context_manager_threads():
+    inst = instrument("Shared")
+    first_entered = threading.Event()
+    second_entered = threading.Event()
+    first_exited = threading.Event()
+    requests = {}
+
+    def first():
+        requests["first"] = TrackedRequest.instance()
+        with inst:
+            first_entered.set()
+            second_entered.wait(timeout=5)
+        first_exited.set()
+
+    def second():
+        requests["second"] = TrackedRequest.instance()
+        first_entered.wait(timeout=5)
+        with inst:
+            second_entered.set()
+            first_exited.wait(timeout=5)
+
+    threads = [threading.Thread(target=first), threading.Thread(target=second)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=5)
+
+    for request in requests.values():
+        assert request.active_spans == []
+        assert [span.operation for span in request.complete_spans] == ["Custom/Shared"]
+
+
+def test_instrument_decorator_tag_on_instance(tracked_request):
+    timer = instrument("Compute")
+
+    @timer
+    def compute():
+        timer.tag("n", 1)
+
+    compute()
+
+    (span,) = tracked_request.complete_spans
+    assert span.tags["n"] == 1
 
 
 @pytest.mark.asyncio
