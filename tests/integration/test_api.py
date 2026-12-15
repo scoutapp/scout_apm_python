@@ -1,9 +1,13 @@
 # coding=utf-8
 
+import threading
+
 import pytest
 
 from scout_apm.api import BackgroundTransaction, WebTransaction, instrument
+from scout_apm.core.tracked_request import TrackedRequest
 from tests.tools import (
+    run_overlapping,
     skip_if_context_decorator_wraps_coroutines,
     skip_unless_context_decorator_wraps_coroutines,
 )
@@ -175,6 +179,131 @@ async def test_instrument_context_manager_async_await_later(tracked_request):
     assert len(tracked_request.active_spans) == 0
     assert len(tracked_request.complete_spans) == 1
     assert tracked_request.complete_spans[0].operation == "Custom/Test Decorator"
+
+
+def assert_stopped_in_start_order(spans, parent):
+    # The first call finishes first, so the first span recorded must be the one
+    # that started first, and it must end before the second one ends.
+    first, second = spans
+    assert first.start_time < second.start_time
+    assert first.end_time < second.end_time
+    assert first.parent == parent.span_id
+    assert second.parent == parent.span_id
+
+
+@pytest.mark.asyncio
+async def test_instrument_context_manager_concurrent_tasks(tracked_request):
+    controller = tracked_request.start_span(operation="Controller/concurrent")
+
+    async def call(started, release):
+        with instrument("Call"):
+            started.set()
+            await release.wait()
+
+    await run_overlapping(call)
+
+    assert tracked_request.active_spans == [controller]
+    assert_stopped_in_start_order(tracked_request.complete_spans, controller)
+
+
+@pytest.mark.asyncio
+async def test_instrument_decorator_async_concurrent_calls(tracked_request):
+    controller = tracked_request.start_span(operation="Controller/concurrent")
+
+    @instrument.async_("Call")
+    async def call(started, release):
+        started.set()
+        await release.wait()
+
+    await run_overlapping(call)
+
+    assert tracked_request.active_spans == [controller]
+    assert_stopped_in_start_order(tracked_request.complete_spans, controller)
+
+
+def test_instrument_decorator_recursive(tracked_request):
+    @instrument("Recurse")
+    def recurse(depth):
+        if depth > 1:
+            recurse(depth - 1)
+
+    recurse(3)
+
+    assert len(tracked_request.active_spans) == 0
+    inner, middle, outer = tracked_request.complete_spans
+    assert outer.parent is None
+    assert middle.parent == outer.span_id
+    assert inner.parent == middle.span_id
+
+
+def test_instrument_shared_context_manager_recursive(tracked_request):
+    inst = instrument("Recurse")
+
+    def recurse(depth):
+        with inst:
+            if depth > 1:
+                recurse(depth - 1)
+
+    recurse(2)
+
+    assert len(tracked_request.active_spans) == 0
+    inner, outer = tracked_request.complete_spans
+    assert inner.parent == outer.span_id
+
+
+def test_instrument_shared_context_manager_threads():
+    inst = instrument("Shared")
+    first_entered = threading.Event()
+    second_entered = threading.Event()
+    first_exited = threading.Event()
+    requests = {}
+    # Record wait() results and assert on them here: an assert in a thread
+    # wouldn't fail the test.
+    waits = {}
+
+    def first():
+        requests["first"] = TrackedRequest.instance()
+        with inst:
+            first_entered.set()
+            waits["second_entered"] = second_entered.wait(timeout=5)
+        first_exited.set()
+
+    def second():
+        requests["second"] = TrackedRequest.instance()
+        waits["first_entered"] = first_entered.wait(timeout=5)
+        with inst:
+            second_entered.set()
+            waits["first_exited"] = first_exited.wait(timeout=5)
+
+    threads = [threading.Thread(target=first), threading.Thread(target=second)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+
+    assert waits == {
+        "first_entered": True,
+        "second_entered": True,
+        "first_exited": True,
+    }
+    assert len(requests) == 2
+    for request in requests.values():
+        assert len(request.active_spans) == 0
+        assert [span.operation for span in request.complete_spans] == ["Custom/Shared"]
+
+
+def test_instrument_decorator_tag_on_instance(tracked_request):
+    timer = instrument("Compute")
+
+    @timer
+    def compute():
+        timer.tag("n", 1)
+
+    compute()
+
+    (span,) = tracked_request.complete_spans
+    assert span.tags["n"] == 1
 
 
 @pytest.mark.asyncio

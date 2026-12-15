@@ -25,7 +25,7 @@ def after_cursor_execute(conn, cursor, statement, parameters, context, executema
             count=(1 if not executemany else len(parameters)),
         ):
             span.capture_backtrace()
-        tracked_request.stop_span()
+        tracked_request.stop_span(span)
 
 
 def instrument_sqlalchemy(engine):

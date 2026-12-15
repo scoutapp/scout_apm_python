@@ -1,5 +1,6 @@
 # coding=utf-8
 
+import copy
 import sys
 
 import scout_apm.core
@@ -54,6 +55,11 @@ def ignore_transaction():
 
 
 class instrument(AsyncDecoratorMixin, ContextDecorator):
+    # Class-level defaults, so subclasses that skip super().__init__() still
+    # work in __enter__ and tag().
+    span = None
+    _decorator = None
+
     def __init__(self, operation, kind="Custom", tags=None):
         self.operation = text(kind) + "/" + text(operation)
         if tags is None:
@@ -64,14 +70,33 @@ class instrument(AsyncDecoratorMixin, ContextDecorator):
     def __enter__(self):
         tracked_request = TrackedRequest.instance()
         self.span = tracked_request.start_span(operation=self.operation)
+        if self._decorator is not None:
+            # Keep tag() working on the decorator instance itself, e.g.
+            # timer.tag(...) inside a function decorated with @timer.
+            self._decorator.span = self.span
         for key, value in self.tags.items():
             self.tag(key, value)
         return self
 
     def __exit__(self, *exc):
         tracked_request = TrackedRequest.instance()
-        tracked_request.stop_span()
+        if self.span in tracked_request.active_spans:
+            tracked_request.stop_span(self.span)
+        else:
+            # One instance used with `with` by overlapping calls (threads,
+            # recursion) holds only the latest call's span, which belongs to
+            # another request or is already stopped. Stop the top of the stack.
+            tracked_request.stop_span()
         return False
+
+    def _recreate_cm(self):
+        # As a decorator, this one instance is reused for every call of the
+        # function, and calls can overlap (recursion, threads, concurrent
+        # asyncio tasks). Give each call its own copy, so that self.span is
+        # the span that call started.
+        call = copy.copy(self)
+        call._decorator = self
+        return call
 
     def tag(self, key, value):
         if self.span is not None:
